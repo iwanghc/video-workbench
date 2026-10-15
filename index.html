@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#131619"><title>Frame · 视频字幕工作台</title>
+  <link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<svg class="svg-library" xmlns="http://www.w3.org/2000/svg"><defs>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 6V4h16v2M12 4v16m-4 0h8"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4m-4 8h4M17 8h4m-4 8h4"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="m8 4-5 5 5 5M3 9h10a7 7 0 0 1 0 14"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m16 4 5 5-5 5M21 9H11a7 7 0 0 0 0 14"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 4 12 8-12 8z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M5 5v14m14-14L8 12l11 7z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M19 5v14M5 5l11 7L5 19z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h16M4 20h10"/></symbol>
+  <symbol id="i-center" viewBox="0 0 24 24"><path d="M4 5h16M7 10h10M4 15h16M7 20h10"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M4 5h16M10 10h10M4 15h16M10 20h10"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="m12 4-6 5H3v6h3l6 5zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+  <symbol id="i-muted" viewBox="0 0 24 24"><path d="m12 4-6 5H3v6h3l6 5zM16 9l5 6m0-6-5 6"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 13h.1M10 13h.1M14 13h.1M18 13h.1M7 16h10"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+</defs></svg>
+<div id="app">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Frame 字幕工作台"><span class="brand-mark">F<span></span></span><strong>frame<span class="brand-dot">.</span></strong></a>
+    <span class="header-divider"></span><span class="workspace-title">视频字幕工作台</span><span class="version">V1.0</span>
+    <div class="header-spacer"></div><span class="session-badge"><span></span>仅当前会话</span>
+    <div class="history-buttons"><button id="undo" class="icon-button" title="撤销 Ctrl+Z" aria-label="撤销" disabled><svg><use href="#i-undo"/></svg></button><button id="redo" class="icon-button" title="重做 Ctrl+Shift+Z" aria-label="重做" disabled><svg><use href="#i-redo"/></svg></button></div>
+    <button id="export" class="primary" disabled><svg><use href="#i-download"/></svg>导出视频<span class="button-tag">MP4</span></button>
+  </header>
+  <main class="workspace">
+    <nav class="tool-rail" aria-label="工具栏">
+      <button id="open" class="rail-button"><svg><use href="#i-film"/></svg><span>打开视频</span></button>
+      <button id="add" class="rail-button active" disabled><svg><use href="#i-text"/></svg><span>新建文本</span></button>
+      <button id="subtitles" class="rail-button" disabled><svg><use href="#i-text"/></svg><span>字幕</span></button><div class="rail-spacer"></div><button id="shortcuts" class="rail-button"><svg><use href="#i-key"/></svg><span>快捷键</span></button>
+    </nav>
+    <aside class="inspector">
+      <div class="panel-heading"><h1 id="panel-title">文本</h1><span id="caption-count" class="count">0</span></div>
+      <div id="inspector-empty" class="inspector-empty"><div class="empty-symbol"><svg><use href="#i-text"/></svg></div><h2>让画面有话可说</h2><p>打开视频，在想要的画面<br>添加你的第一段文字。</p><button id="aside-open" class="secondary"><svg><use href="#i-plus"/></svg>打开视频</button></div>
+      <section id="subtitle-panel" hidden>
+        <p class="field-hint">逐条转录，或导入 SRT / VTT 文件。字幕随画面一起变速。</p>
+        <div class="subtitle-actions"><button id="subtitle-import" class="secondary">上传字幕</button><button id="subtitle-manual" class="secondary">手动转录</button><button id="subtitle-auto" class="secondary">自动识别</button></div>
+        <div id="recognition-options" class="recognition-options" hidden><label>视频语言<select id="recognition-language"><option value="auto">自动检测</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option><option value="ko">韩语</option><option value="fr">法语</option><option value="de">德语</option><option value="es">西班牙语</option><option value="ru">俄语</option></select></label><p class="field-hint">本机识别保留片段的原始声音，生成后可逐条修改。</p><button id="transcribe" class="primary">开始识别</button></div>
+        <div class="subtitle-tabs"><button id="subtitle-content-tab" aria-pressed="true">字幕内容</button><button id="subtitle-style-tab" aria-pressed="false">字幕样式</button></div>
+        <div id="subtitle-cues"></div><button id="subtitle-add" class="secondary subtitle-add"><svg><use href="#i-plus"/></svg>添加下一条字幕</button>
+        <label id="subtitle-style-options" class="shared-style" hidden><input id="subtitle-shared" type="checkbox" checked>样式和位置应用到全部字幕</label>
+      </section>
+      <div id="properties" hidden>
+        <div class="selection-heading"><span><i></i>正在编辑文本</span><div><button id="duplicate" class="icon-button" title="在当前帧复制一份" aria-label="复制文本"><svg><use href="#i-copy"/></svg></button><button id="delete" class="icon-button danger" title="删除 Delete" aria-label="删除文本"><svg><use href="#i-trash"/></svg></button></div></div>
+        <div class="property-section"><label for="text-content">文本内容</label><textarea id="text-content" data-prop="text" rows="3" placeholder="输入字幕，支持换行"></textarea><span class="field-hint">也可双击画面中的文字编辑</span></div>
+        <div class="property-section"><h3>字体与样式</h3><select id="font" data-prop="font" aria-label="字体"><option value="sans">思源黑体 · 中英</option><option value="serif">思源宋体 · 中英</option></select><div class="field-row"><label>字号<input data-prop="fontSize" type="number" min="8" max="500" step="1" aria-label="字号"></label><label>字重<select data-prop="weight" data-number aria-label="字重"><option value="400">常规</option><option value="500">中等</option><option value="700">加粗</option><option value="900">特粗</option></select></label></div><div class="field-row style-row"><div class="segmented"><button data-toggle="italic" id="italic" title="斜体" aria-label="斜体"><em>I</em></button><button data-toggle="underline" title="下划线" aria-label="下划线"><u>U</u></button></div><div class="segmented alignment"><button data-align="left" title="左对齐" aria-label="左对齐"><svg><use href="#i-left"/></svg></button><button data-align="center" title="居中" aria-label="居中"><svg><use href="#i-center"/></svg></button><button data-align="right" title="右对齐" aria-label="右对齐"><svg><use href="#i-right"/></svg></button></div></div><div class="field-row"><label>行间距<input data-prop="lineHeight" type="number" min="1" max="3" step="0.05" aria-label="行间距"></label><label>字间距 <span class="unit">px</span><input data-prop="letterSpacing" type="number" min="0" max="100" step="1" aria-label="字间距"></label></div></div>
+        <div class="property-section"><h3>颜色与描边</h3><div class="color-row"><label>文字颜色<input data-prop="color" type="color" aria-label="文字颜色"></label><span id="color-label" class="hex"></span></div><div class="color-row"><label>描边颜色<input data-prop="strokeColor" type="color" aria-label="描边颜色"></label><input class="small-number" data-prop="strokeWidth" type="number" min="0" max="30" step="0.5" aria-label="描边粗细"><span class="unit">px</span></div><div class="color-row"><label for="background">纯色背景</label><input data-prop="backgroundColor" type="color" aria-label="背景颜色"><button id="background" class="switch" data-toggle="background" role="switch" aria-checked="false" aria-label="纯色背景"><span></span></button></div><label class="range-label">不透明度<span id="opacity-label">100%</span></label><input data-prop="opacity" type="range" min="0" max="100" aria-label="不透明度"></div>
+        <div class="property-section"><h3>位置与旋转</h3><div class="field-row"><label>水平 X<input data-prop="x" type="number" step="1" aria-label="水平位置"></label><label>垂直 Y<input data-prop="y" type="number" step="1" aria-label="垂直位置"></label></div><div class="field-row"><label>文本框宽度<input data-prop="width" type="number" min="20" step="1" aria-label="文本框宽度"></label><label>旋转角度 <span class="unit">°</span><input data-prop="rotation" type="number" min="-180" max="180" step="1" aria-label="旋转角度"></label></div></div>
+        <div class="property-section"><h3><svg><use href="#i-clock"/></svg>显示时间</h3><div class="field-row"><label>开始时间<input id="start-time" type="text" inputmode="decimal" aria-label="开始时间"></label><label>结束时间<input id="end-time" type="text" inputmode="decimal" aria-label="结束时间"></label></div><div class="duration-line">持续时长<strong id="caption-duration"></strong></div><p class="field-hint">时间自动对齐到最近的有效帧边界</p></div>
+      </div>
+      <div id="caption-list" class="caption-list"></div>
+    </aside>
+    <section class="editor">
+      <div class="preview-bar"><div class="preview-name"><svg><use href="#i-eye"/></svg><span id="filename">视频预览</span></div><div class="video-info" id="video-info">打开视频开始创作</div><button id="fit" class="icon-button" title="适应画面" aria-label="适应画面"><svg><use href="#i-expand"/></svg></button></div>
+      <div id="preview-area" class="preview-area">
+        <div id="welcome" class="welcome"><div class="welcome-visual"><div class="visual-frame"><span class="visual-sun"></span><div class="visual-mountain back"></div><div class="visual-mountain front"></div><span class="visual-caption">每一帧，都值得表达</span><span class="visual-handle a"></span><span class="visual-handle b"></span></div><span class="visual-text-badge"><svg><use href="#i-text"/></svg>你的故事，你的文字</span></div><span class="eyebrow">A LITTLE TEXT. A BETTER STORY.</span><h2>为你的视频，添上文字</h2><p>拖入一个 MP4 视频，开始编辑字幕。<br>定位画面、调整样式，最后导出你的作品。</p><button id="welcome-open" class="primary"><svg><use href="#i-upload"/></svg>选择视频</button><span class="welcome-meta">MP4 · 原分辨率导出 · 保留原声</span></div>
+        <div id="stage" class="stage" hidden><video id="video" playsinline preload="auto"></video><canvas tabindex="0" id="overlay" aria-label="字幕预览，可拖动编辑"></canvas><textarea id="inline-text" aria-label="画面文字编辑" hidden></textarea></div>
+        <div class="stage-tip" id="stage-tip" hidden>拖动调整位置<span>·</span>角点缩放<span>·</span>上方控制点旋转</div>
+        <div id="drop-overlay" class="drop-overlay" hidden><svg><use href="#i-upload"/></svg><strong>松开以打开视频</strong><span>仅支持 MP4</span></div>
+      </div>
+      <div class="player-bar"><div class="player-left"><button id="mute" class="icon-button" title="静音 / 开启声音" aria-label="静音" disabled><svg><use href="#i-volume"/></svg></button><span class="resolution-badge" id="resolution">—</span></div><div class="play-controls"><button id="prev-frame" class="icon-button" title="上一帧 ←" aria-label="上一帧" disabled><svg><use href="#i-prev"/></svg></button><button id="play" class="play-button" title="播放 / 暂停 Space" aria-label="播放" disabled><svg><use href="#i-play"/></svg></button><button id="next-frame" class="icon-button" title="下一帧 →" aria-label="下一帧" disabled><svg><use href="#i-next"/></svg></button></div><div class="player-time"><span id="current-time">00:00.000</span><span class="time-slash">/</span><span id="total-time">00:00.000</span></div></div>
+      <section class="timeline" aria-label="视频与字幕时间轴"><div class="timeline-toolbar"><h2>时间轴<span id="frame-number">尚未打开视频</span></h2><button id="timeline-add" class="text-button" disabled><svg><use href="#i-plus"/></svg>添加文本</button><div class="timeline-spacer"></div><label class="zoom-control"><span>−</span><input id="zoom" type="range" min="0" max="100" value="0" aria-label="时间轴缩放" disabled><span>＋</span></label><button id="zoom-fit" class="text-button" disabled>适应</button></div><div class="trim-settings"><span class="trim-label">裁剪视频</span><label>开始<input id="trim-start" type="text" inputmode="decimal" aria-label="视频裁剪开始时间" disabled></label><span class="trim-arrow">→</span><label>结束<input id="trim-end" type="text" inputmode="decimal" aria-label="视频裁剪结束时间" disabled></label><span id="trim-summary">拖动视频两端保留所需片段</span><button id="trim-reset" class="text-button" disabled>恢复完整视频</button></div><div class="speed-settings"><button id="speed-select" class="text-button" aria-pressed="false" disabled>选择倍速片段</button><label>从<input id="speed-start" type="text" aria-label="倍速开始时间" disabled></label><label>到<input id="speed-end" type="text" aria-label="倍速结束时间" disabled></label><select id="speed-rate" aria-label="倍速" disabled><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select><button id="speed-apply" class="secondary" disabled>应用倍速</button><button id="speed-reset" class="text-button" disabled>全部恢复 1x</button><span id="speed-hint">开启选择后，在视频轨道拖出区间</span></div><div class="timeline-body"><div class="track-labels"><div>时间</div><div><svg><use href="#i-film"/></svg>视频</div><div><svg><use href="#i-text"/></svg>文本</div></div><div id="timeline-scroll" class="timeline-scroll"><div tabindex="-1" id="timeline-content" class="timeline-content"><div id="ruler" class="ruler"></div><div id="video-track" class="video-track"><div id="video-thumbnails" class="video-thumbnails"><span class="empty-track-label">打开视频后，缩略帧将在这里显示</span></div><div id="speed-segments" class="speed-segments"></div><div id="speed-range" class="speed-range" hidden><button data-speed-edge="start" aria-label="调整倍速片段开头"></button><span>倍速片段</span><button data-speed-edge="end" aria-label="调整倍速片段结尾"></button></div><div id="trim-shade-left" class="trim-shade"></div><div id="trim-shade-right" class="trim-shade"></div><div id="video-range" class="video-range" hidden><button id="trim-left" class="video-trim-handle left" data-trim-edge="start" aria-label="拖动裁剪视频开头" title="拖动裁剪视频开头"></button><button id="trim-right" class="video-trim-handle right" data-trim-edge="end" aria-label="拖动裁剪视频结尾" title="拖动裁剪视频结尾"></button></div></div><div id="caption-tracks" class="caption-tracks"><span class="empty-track-label">你的字幕片段将在这里显示</span></div><div id="playhead" class="playhead" hidden><span></span></div></div></div></div><div class="timeline-footer"><span><i></i>帧对齐</span><span>← → 逐帧<span class="footer-separator">/</span>Space 播放<span class="footer-separator">/</span>Ctrl C / V 复制粘贴</span><span id="timeline-status">准备就绪</span></div></section>
+    </section>
+  </main>
+</div>
+<input id="subtitle-file" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden>
+<input id="file-input" type="file" accept=".mp4,video/mp4" hidden>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="replace-dialog"><div class="dialog-icon"><svg><use href="#i-film"/></svg></div><h2>打开另一个视频？</h2><p>当前视频的文本和编辑内容将被清空。<br>需要保留作品时，请先导出视频。</p><div class="dialog-actions"><button id="replace-cancel" class="secondary">取消</button><button id="replace-confirm" class="primary">打开新视频</button></div></dialog>
+<dialog id="shortcut-dialog"><h2>熟悉的操作，顺手的编辑</h2><p>输入文字时，快捷键保持文字编辑行为。</p><div class="shortcut-list"><span>播放 / 暂停<kbd>Space</kbd></span><span>上一帧 / 下一帧<kbd>← / →</kbd></span><span>复制字幕片段<kbd>Ctrl C</kbd></span><span>在当前帧粘贴字幕<kbd>Ctrl V</kbd></span><span>删除所选文本<kbd>Delete</kbd></span><span>撤销<kbd>Ctrl Z</kbd></span><span>重做<kbd>Ctrl Shift Z</kbd></span></div><button id="shortcut-close" class="primary">知道了</button></dialog>
+<dialog id="processing-dialog" class="processing-dialog"><div class="processing-icon"><svg><use href="#i-film"/></svg></div><h2 id="processing-title">正在读取视频</h2><p id="processing-detail">正在解析真实帧时间和缩略图…</p><div class="progress-track"><div id="progress-fill"></div></div><span id="progress-label">处理中</span><div class="dialog-actions" id="processing-actions" hidden><button id="processing-close" class="secondary">返回编辑</button><button id="processing-retry" class="primary">重试导出</button></div></dialog>
+<script type="module" src="/src/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+.venv
+node_modules
+__pycache__
+tools
+test-results
+.git
+public/fonts/*.ttf
+.env
+.env.*
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+*.mp3
+*.srt
+*.vtt

@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {chromium} from 'playwright';
+const root=new URL('..',import.meta.url).pathname;
+const media=(action,input)=>{
+ const r=spawnSync('python3',['-m','tests.browser_media',action],{cwd:root,input,maxBuffer:64*1024*1024});
+ if(r.status)throw new Error(r.stderr.toString());return r.stdout;
+};
+const fixture=media('cfr');
+const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--no-proxy-server']});
+const context=await browser.newContext({viewport:{width:1600,height:960},acceptDownloads:true});
+const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+const base=process.env.WORKBENCH_URL||'http://127.0.0.1:8001';
+const fill=async(id,value)=>{await page.locator('#'+id).fill(value);await page.locator('#'+id).press('Tab');};
+try{
+ await page.goto(base);
+ await page.locator('#file-input').setInputFiles({name:'倍速与字幕.mp4',mimeType:'video/mp4',buffer:fixture});
+ await page.waitForFunction(()=>!document.getElementById('processing-dialog').open&&!document.getElementById('add').disabled);
+ await page.locator('#subtitles').click();
+ await page.locator('#subtitle-manual').click();
+ let row=page.locator('.subtitle-cue').first();
+ await row.locator('textarea').fill('你好，第一条字幕');await row.locator('textarea').press('Tab');
+ await page.locator('#subtitle-add').click();
+ row=page.locator('.subtitle-cue').nth(1);
+ await row.locator('textarea').fill('第二条字幕');await row.locator('textarea').press('Tab');
+ assert.equal(await page.locator('.subtitle-cue').count(),2);
+ assert.equal(await page.locator('.subtitle-clip').count(),2);
+ await page.locator('#subtitle-style-tab').click();
+ const color=page.locator('[data-prop=color]');
+ await color.evaluate(el=>{el.focus();el.value='#ffcc44';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change'));el.blur();});
+ await page.locator('#subtitle-content-tab').click();
+ await page.locator('.cue-select').first().click();await page.locator('#subtitle-style-tab').click();
+ assert.equal(await color.inputValue(),'#ffcc44');
+ await page.locator('#subtitle-content-tab').click();
+ const before=await page.locator('.subtitle-clip').nth(1).evaluate(el=>({left:parseFloat(el.style.left),width:parseFloat(el.style.width)}));
+ await page.locator('#speed-select').click();
+ // Select 1..3 source seconds by real mouse drag on the video track.
+ const content=await page.locator('#timeline-content').boundingBox(),track=await page.locator('#video-track').boundingBox();
+ await page.mouse.move(content.x+72,track.y+22);await page.mouse.down();await page.mouse.move(content.x+216,track.y+22,{steps:30});await page.mouse.up();
+ assert.equal(await page.locator('#speed-start').inputValue(),'00:01.000');
+ assert.equal(await page.locator('#speed-end').inputValue(),'00:03.000');
+ await page.locator('#speed-rate').selectOption('2');await page.locator('#speed-apply').click();
+ assert.equal(await page.locator('#total-time').innerText(),'00:05.000');
+ assert.equal(await page.locator('#speed-end').inputValue(),'00:02.000');
+ const after=await page.locator('.subtitle-clip').nth(1).evaluate(el=>({left:parseFloat(el.style.left),width:parseFloat(el.style.width)}));
+ assert.equal(after.left,before.left-72);assert.equal(after.width,before.width);
+ assert.equal(await page.locator('.subtitle-cue').nth(1).locator('[data-boundary=startFrame]').inputValue(),'00:02.000');
+ await page.locator('#undo').click();assert.equal(await page.locator('#total-time').innerText(),'00:06.000');
+ await page.locator('#redo').click();assert.equal(await page.locator('#total-time').innerText(),'00:05.000');
+ // Playback uses the selected segment rate, returns to 1x, and still pauses.
+ await fill('trim-start','00:00.000');
+ await page.locator('#play').click();
+ await page.waitForFunction(()=>document.getElementById('video').currentTime>1.1);
+ assert.equal(await page.locator('#video').evaluate(v=>v.playbackRate),2);
+ await page.waitForFunction(()=>document.getElementById('video').currentTime>3.2);
+ assert.equal(await page.locator('#video').evaluate(v=>v.playbackRate),1);
+ await page.locator('#play').click();assert.equal(await page.locator('#video').evaluate(v=>v.paused),true);
+ await page.screenshot({path:root+'test-results/workbench-subtitles-speed.png',fullPage:true});
+ const downloadPromise=page.waitForEvent('download',{timeout:120000});await page.locator('#export').click();
+ const download=await downloadPromise;const file=await download.path();const output=fs.readFileSync(file);await download.delete();
+ const out=JSON.parse(media('inspect',output));assert.equal(out.frameCount,150);assert.ok(Math.abs(out.duration-5)<.0001);
+ assert.ok(Math.abs(out.frames[25]-1)<.0001);assert.ok(Math.abs(out.frames[75]-2)<.0001);
+ await page.waitForFunction(()=>!document.getElementById('processing-dialog').open);
+ // SRT/VTT files append editable cues and malformed files leave edits intact.
+ await page.locator('#subtitle-file').setInputFiles({name:'字幕.srt',mimeType:'application/x-subrip',buffer:Buffer.from('1\n00:00:00,000 --> 00:00:00,800\n导入字幕\n')});
+ await page.waitForFunction(()=>document.querySelectorAll('.subtitle-cue').length===3);
+ await page.locator('#subtitle-file').setInputFiles({name:'bad.srt',mimeType:'application/x-subrip',buffer:Buffer.from('broken')});
+ await page.waitForFunction(()=>document.getElementById('toast').textContent.includes('格式无效'));
+ assert.equal(await page.locator('.subtitle-cue').count(),3);
+ await page.setViewportSize({width:390,height:844});
+ await page.screenshot({path:root+'test-results/workbench-subtitles-mobile.png',fullPage:true});
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ assert.deepEqual(errors,[]);
+ const report={speed:2,sourceDuration:6,editedDuration:out.duration,frames:out.frameCount,manualCues:2,importedCues:1,sharedStyle:true,browserErrors:errors};
+ fs.writeFileSync(root+'test-results/features-verification.json',JSON.stringify(report,null,2));console.log(report);
+}finally{await context.close();await browser.close();}
