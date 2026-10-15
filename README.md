@@ -1,6 +1,8 @@
-# Frame · 视频字幕工作台
+# Frame · 视频编辑工作台
 
 单视频编辑工作台，支持画面文字、首尾裁剪、分段倍速和字幕。字幕可以上传、手动转录或在本机自动识别，预览和导出使用同一套文字样式。没有数据库、账号、项目保存或历史列表。
+
+开发者：wanghucheng。
 
 ## 部署教程
 
@@ -68,7 +70,7 @@ WORKBENCH_USER="$(id -un)"
 
 sudo tee /etc/systemd/system/video-workbench.service >/dev/null <<EOF
 [Unit]
-Description=Frame video subtitle workbench
+Description=Frame video editing workbench
 After=network.target
 
 [Service]
@@ -256,5 +258,3 @@ scripts/setup_asr.py       识别依赖和模型安装
 requirements-asr.txt       识别依赖版本
 tests/                     单元、DOM、真实媒体和浏览器验证
 ```
-
-交互参考：[Clideo 字幕编辑](https://help.clideo.com/hc/en-us/articles/29885763243164-How-to-add-and-edit-subtitles-in-Video-Editor)。实现参考：[faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[FFmpeg filters](https://ffmpeg.org/ffmpeg-filters.html)。字体：[Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc)、[Noto Serif SC](https://github.com/google/fonts/tree/main/ofl/notoserifsc)。

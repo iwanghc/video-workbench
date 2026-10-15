@@ -180,7 +180,7 @@ def main():
     args = parser.parse_args()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.daemon_threads = True
-    print(f'字幕工作台：http://{args.host}:{args.port}', flush=True)
+    print(f'视频编辑工作台：http://{args.host}:{args.port}', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
