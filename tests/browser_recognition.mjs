@@ -38,4 +38,18 @@ try{
  assert.deepEqual(errors,[]);
  const report={language:'en',cues:texts.length,recognizedText:texts.join(' '),editedRanges:ranges,editedDuration:meta.duration,frames:meta.frameCount,browserErrors:errors};
  fs.writeFileSync(root+'test-results/recognition-verification.json',JSON.stringify(report,null,2));console.log(report);
+
+ const silent = spawnSync('python3', ['-m','tests.browser_media','portrait'], {cwd:root});
+ assert.equal(silent.status,0);
+ await page.locator('#media-tool').click();
+ await page.locator('#append-input').setInputFiles({name:'静音片段.mp4',mimeType:'video/mp4',buffer:silent.stdout});
+ await page.waitForFunction(()=>document.querySelector('#total-time').textContent==='00:13.500');
+ await page.locator('#move-earlier').click();
+ await page.locator('#subtitles').click();
+ await page.locator('#transcribe').click();
+ await page.waitForFunction(n=>document.querySelectorAll('.subtitle-cue').length===2*n,texts.length,{timeout:180000});
+ const shifted = await page.locator('.subtitle-cue').evaluateAll(rows=>rows.map(row=>row.querySelector('input').value));
+ assert.ok(shifted.every(time=>time>='00:08.000'),JSON.stringify(shifted));
+ assert.deepEqual(errors,[]);
+ console.log('无声片段拼接、字幕随片段换序和多素材原声识别通过。');
 }finally{await context.close();await browser.close();}

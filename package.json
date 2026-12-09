@@ -7,6 +7,7 @@
     "start": "python3 -m server.app",
     "test": "node --test --test-concurrency=1 tests/*.test.js && python3 -m unittest discover -s tests -p 'test_*.py'",
     "test:browser": "node tests/browser.mjs",
+    "test:sequence": "node tests/browser_sequence.mjs",
     "test:features": "node tests/browser_features.mjs",
     "test:recognition": "node tests/browser_recognition.mjs",
     "setup": "python3 scripts/setup.py"

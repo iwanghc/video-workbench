@@ -1,18 +1,25 @@
+import { mediaEditor } from './media-editor.js';
 import { clamp, nearestFrame, displayedFrame, timeLabel, parseTime, visible, newCaption, copyCaption, moveCaption, arrangeTracks, History, trimBoundary, clipCaptionRange, timelineScale, timelineScrollTarget, setSpeed, speedAt, retimeMeta, parseSubtitles } from './core.js';
 import { FONTS, loadFonts, layoutText, paintCaption, localPoint, captionPNG } from './render.js';
 import { readExport, readEvents } from './api.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
-const state = { file: null, url: null, meta: null, captions: [], selected: null, frame: 0,
-  playing: false, busy: false, zoom: 0, fitTimeline: false, trim: null, speeds: [], speedRange: null, speedSelecting: false,
+const state = { file: null, meta: null, captions: [], selected: null, frame: 0,
+  playing: false, busy: false, zoom: 0, fitTimeline: false, trim: null, speeds: [], speedRange: null, speedSelecting: false, snapping: true,
   panel: 'text', subtitleTab: 'content', subtitleShared: true, clipboard: null, fontsReady: false, health: null };
 const history = new History();
 let toastTimer, pendingFile, propertyBefore = null, inlineBefore = null;
 let renderKey = '', pixelsPerSecond = 60, seekTarget = null, pendingSeek = null, playbackRequest = 0;
 let playbackStopTimer;
 const selected = () => state.captions.find(c => c.id === state.selected);
-const snapshot = () => ({ captions: structuredClone(state.captions), selected: state.selected, trim: state.trim ? { ...state.trim } : null, speeds: structuredClone(state.speeds), speedRange: state.speedRange ? { ...state.speedRange } : null });
+const workspace = mediaEditor(state, { render, pause, seek: seekFrame, fit: fitStage, paint, toast, processing, close: closeProcessing,
+  flush: flushProperties, change, record, snapshot: () => snapshot(), drag: pointerDrag, timelineDrag, point: stagePoint, time: timelineTime,
+  prepare: prepareVideo, open: openFile, frames: () => editFrames(), invalidate: () => { renderKey = ''; },
+  seeking: () => seekTarget !== null || pendingSeek !== null });
+Object.assign(state, { sequence: false, clips: [], clipId: null, pictures: [], pictureId: null });
+const snapshot = () => ({ sequence: state.sequence, clips: structuredClone(state.clips), clipId: state.clipId,
+  pictures: structuredClone(state.pictures), pictureId: state.pictureId, captions: structuredClone(state.captions), selected: state.selected, trim: state.trim ? { ...state.trim } : null, speeds: structuredClone(state.speeds), speedRange: state.speedRange ? { ...state.speedRange } : null });
 let cachedMeta, cachedSpeeds, cachedTimeline;
 function timelineMeta() {
   if (state.meta !== cachedMeta || state.speeds !== cachedSpeeds) {
@@ -62,10 +69,11 @@ function flushProperties() {
 function updateButtons() {
   $('undo').disabled = !history.past.length || state.busy;
   $('redo').disabled = !history.future.length || state.busy;
-  for (const id of ['add', 'subtitles', 'timeline-add', 'play', 'prev-frame', 'next-frame', 'mute', 'zoom', 'zoom-fit', 'export', 'trim-start', 'trim-end', 'trim-reset', 'speed-select', 'speed-start', 'speed-end', 'speed-rate', 'speed-apply', 'speed-reset']) {
+  for (const id of ['add', 'subtitles', 'timeline-add', 'edit-playhead', 'snap-toggle', 'prev-cut', 'next-cut', 'play', 'prev-frame', 'next-frame', 'mute', 'zoom', 'zoom-fit', 'export', 'trim-start', 'trim-end', 'trim-reset', 'speed-select', 'speed-start', 'speed-end', 'speed-rate', 'speed-apply', 'speed-reset']) {
     $(id).disabled = !state.meta || state.busy;
   }
   $('open').disabled = state.busy;
+  $('cover-tool').disabled = state.busy || !state.meta;
   $('trim-reset').disabled = !state.meta || state.busy || !isTrimmed();
   $('export').innerHTML = icon('download') + '导出视频<span class="button-tag">MP4</span>';
   $('caption-count').textContent = state.captions.filter(c => (c.kind === 'subtitle') === (state.panel === 'subtitle')).length;
@@ -85,7 +93,7 @@ function renderProperties() {
   $('subtitle-content-tab').setAttribute('aria-pressed', String(state.subtitleTab === 'content'));
   $('subtitle-style-tab').setAttribute('aria-pressed', String(state.subtitleTab === 'style'));
   $('subtitles').classList.toggle('active', subtitles);
-  $('add').classList.toggle('active', !subtitles);
+  $('add').classList.toggle('active', state.panel === 'text');
   $('aside-open').innerHTML = icon('plus') + (state.meta ? '新建文本' : '打开视频');
   if (!c) {
     $('inspector-empty').querySelector('h2').textContent = state.meta ? '添加你的第一段文字' : '让画面有话可说';
@@ -125,7 +133,7 @@ function renderProperties() {
     }
   }
   list.hidden = subtitles;
-  renderSubtitleList();
+  renderSubtitleList(); workspace.panel();
 }
 
 function render() {
@@ -191,7 +199,7 @@ function subtitleFromCue(cue, frames = editFrames()) {
 function appendSubtitles(cues, frames) {
   const captions = cues.map(c => subtitleFromCue(c, frames)).filter(Boolean);
   if (!captions.length) throw new Error('当前保留的视频区间内没有可用字幕。');
-  if (state.captions.length + captions.length > 300) throw new Error('当前最多支持 300 条文字和字幕，请减少数量后重试。');
+  if (state.captions.length + state.pictures.length + captions.length > 300) throw new Error('当前最多支持 300 条文字和字幕，请减少数量后重试。');
   change(() => {
     state.captions.push(...captions); state.selected = captions[0].id;
     state.panel = 'subtitle'; state.subtitleTab = 'content';
@@ -210,7 +218,7 @@ function addSubtitle() {
   let end = clamp(nearestFrame(editFrames(), editFrames()[start] + 3), start + 1, state.trim.endFrame);
   const next = cues.find(c => c.startFrame > start); if (next) end = Math.min(end, next.startFrame);
   const caption = subtitleFromCue({ start: editFrames()[start], end: editFrames()[end], text: '' });
-  if (state.captions.length >= 300) return toast('当前最多支持 300 条文字和字幕。', true);
+  if (state.captions.length + state.pictures.length >= 300) return toast('当前最多支持 300 条文字和字幕。', true);
   change(() => { state.panel = 'subtitle'; state.subtitleTab = 'content'; state.captions.push(caption); state.selected = caption.id; });
   seekFrame(start, true);
   $('subtitle-cues').querySelector(`[data-id="${caption.id}"] textarea`).focus({ preventScroll: true });
@@ -233,13 +241,19 @@ async function transcribe() {
   flushProperties(); pause();
   processing('正在自动识别字幕', '正在读取声音，随后在本机识别语音…', true);
   try {
-    const header = new TextEncoder().encode(JSON.stringify({ videoSize: state.file.size, trim: state.trim, language: $('recognition-language').value }));
-    const prefix = new ArrayBuffer(8); new DataView(prefix).setBigUint64(0, BigInt(header.length));
-    const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Blob([prefix, header, state.file]) });
-    const result = await readEvents(response, event => {
+    const progress = event => {
       if (event.detail) $('processing-detail').textContent = event.detail;
-      if (event.percent !== undefined) { $('progress-fill').style.width = `${event.percent}%`; $('progress-label').textContent = `${event.percent}%`; }
-    });
+      if (event.percent !== undefined) { $('progress-fill').style.width = event.percent+'%'; $('progress-label').textContent = event.percent+'%'; }
+    };
+    const language = $('recognition-language').value;
+    let result;
+    if (state.sequence) result = await workspace.recognize(language, progress);
+    else {
+      const header = new TextEncoder().encode(JSON.stringify({ videoSize: state.file.size, trim: state.trim, language }));
+      const prefix = new ArrayBuffer(8); new DataView(prefix).setBigUint64(0, BigInt(header.length));
+      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Blob([prefix, header, state.file]) });
+      result = await readEvents(response, progress);
+    }
     if (!result.cues.length) throw new Error('未检测到可识别的语音，请检查音轨或选择正确的语言。');
     closeProcessing(); appendSubtitles(result.cues, state.meta.frames);
   } catch (error) { closeProcessing(); toast(error.message, true); }
@@ -260,6 +274,7 @@ function fitStage() {
 function paint() {
   if (!state.meta) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  workspace.paintPictures(ctx, previewFrame(), true);
   for (const c of state.captions) if (visible(c, previewFrame())) paintCaption(ctx, c);
   const c = selected();
   $('stage-tip').hidden = !c || !visible(c, previewFrame()) || state.playing;
@@ -292,7 +307,10 @@ function updateTime() {
     play.innerHTML = icon(state.playing ? 'pause' : 'play');
     play.setAttribute('aria-label', label);
   }
-  $('timeline-status').textContent = state.playing ? '播放中' : state.frame === state.trim.endFrame ? '片段结束' : '准备就绪';
+  const cut = state.playing ? -1 : workspace.clipRows().findIndex(row => row.first === state.frame);
+  $('timeline-status').textContent = state.playing ? '播放中' : state.frame === state.trim.endFrame ? '片段结束' : cut >= 0 ? `第 ${cut + 1} 段起点` : '准备就绪';
+  $('prev-cut').disabled = state.busy || state.frame === 0;
+  $('next-cut').disabled = state.busy || state.frame === state.meta.frameCount;
 }
 
 function scrollToHead() {
@@ -307,6 +325,11 @@ function seekFrame(frame, autoScroll = false) {
   pause();
   state.frame = clamp(frame, 0, state.meta.frameCount);
   const index = state.frame === state.trim.endFrame ? state.trim.endFrame - 1 : Math.min(state.frame, state.meta.frameCount - 1);
+  if (state.sequence) {
+    workspace.show(index); updateTime(); paint();
+    if (autoScroll) scrollToHead();
+    return;
+  }
   const start = state.meta.frames[index], end = state.meta.frames[index + 1];
   pendingSeek = Math.max(0, Math.min(video.duration - .000001, start + Math.min((end - start) * .1, .001)));
   requestSeek();
@@ -326,6 +349,7 @@ function requestSeek() {
 
 function pause() {
   clearTimeout(playbackStopTimer);
+  if (state.sequence) workspace.stop();
   playbackRequest++;
   video.pause(); state.playing = false; updateTime(); paint();
 }
@@ -333,6 +357,15 @@ function pause() {
 async function togglePlayback() {
   if (!state.meta || state.busy) return;
   finishInline();
+  if (state.sequence) {
+    if (state.playing) { pause(); seekFrame(state.frame); return; }
+    if (state.frame < state.trim.startFrame || state.frame >= state.trim.endFrame) seekFrame(state.trim.startFrame);
+    state.playing = true; updateTime(); paint();
+    await workspace.play(state.frame, state.trim.endFrame, timelineMeta(), frame => {
+      state.frame = frame; updateTime(); paint(); scrollToHead();
+    }, finishPlayback, error => { pause(); toast(error.message, true); });
+    return;
+  }
   if (state.playing || !video.paused) {
     pause(); seekFrame(displayedFrame(state.meta.frames, video.currentTime));
   } else {
@@ -380,14 +413,14 @@ function finishPlayback() {
   pause(); seekFrame(state.trim.endFrame, true);
 }
 if ('requestVideoFrameCallback' in video) {
-  const callback = (_, info) => { if (state.playing) playbackFrame(info.mediaTime); video.requestVideoFrameCallback(callback); };
+  const callback = (_, info) => { if (state.playing && !state.sequence) playbackFrame(info.mediaTime); video.requestVideoFrameCallback(callback); };
   video.requestVideoFrameCallback(callback);
-} else video.addEventListener('timeupdate', () => { if (state.playing) playbackFrame(video.currentTime); });
+} else video.addEventListener('timeupdate', () => { if (state.playing && !state.sequence) playbackFrame(video.currentTime); });
 video.addEventListener('seeked', () => {
   seekTarget = null;
   requestSeek();
 });
-video.addEventListener('ended', finishPlayback);
+video.addEventListener('ended', () => { if (!state.sequence) finishPlayback(); });
 video.addEventListener('error', () => { if (state.meta) toast('此 MP4 的编码无法在当前浏览器播放，建议使用 H.264 / AAC 编码。', true); });
 
 function selectCaption(id, jump = false) {
@@ -398,13 +431,13 @@ function selectCaption(id, jump = false) {
   render();
 }
 
-function addCaption() {
+function addCaption(endLimit = state.trim?.endFrame) {
   if (!state.meta || state.busy) return;
   pause();
   if (state.frame < state.trim.startFrame || state.frame >= state.trim.endFrame) return toast('请先定位到保留的视频区间，再添加文本。', true);
   state.panel = 'text';
-  const c = clipCaptionRange(newCaption(timelineMeta(), state.frame), state.trim);
-  if (state.captions.length >= 300) return toast('首版最多支持 300 个文本。', true);
+  const c = clipCaptionRange(newCaption(timelineMeta(), state.frame), { ...state.trim, endFrame: endLimit });
+  if (state.captions.length + state.pictures.length >= 300) return toast('首版最多支持 300 个文本。', true);
   change(() => { state.captions.push(c); state.selected = c.id; });
 }
 
@@ -413,7 +446,7 @@ function pasteCaption() {
   if (state.frame < state.trim.startFrame || state.frame >= state.trim.endFrame) return toast('请先定位到保留的视频区间，再粘贴文本。', true);
   const copy = copyCaption(state.clipboard, timelineMeta(), state.frame);
   if (!copy) return toast('剩余不足一帧，无法粘贴；请先移动到有效画面。', true);
-  if (state.captions.length >= 300) return toast('首版最多支持 300 个文本。', true);
+  if (state.captions.length + state.pictures.length >= 300) return toast('首版最多支持 300 个文本。', true);
   const clipped = clipCaptionRange(copy.caption, state.trim);
   copy.shortened ||= clipped.endFrame !== copy.caption.endFrame;
   pause(); change(() => { state.captions.push(clipped); state.selected = clipped.id; state.panel = clipped.kind === 'subtitle' ? 'subtitle' : 'text'; });
@@ -432,9 +465,16 @@ function deleteCaption() {
 function restore(direction) {
   flushProperties(); pause();
   const next = history[direction](snapshot());
+  const structureChanged = state.sequence !== next.sequence || JSON.stringify(state.clips) !== JSON.stringify(next.clips);
+  Object.assign(state, {sequence:next.sequence, clips:next.clips, clipId:next.clipId, pictures:next.pictures, pictureId:next.pictureId});
+  if (structureChanged) {
+    workspace.rebuild(); state.frame = clamp(state.frame, 0, state.meta?.frameCount ?? 0);
+  }
   state.captions = next.captions; state.selected = next.selected; state.trim = next.trim; state.speeds = next.speeds; state.speedRange = next.speedRange;
   if (selected()) state.panel = selected().kind === 'subtitle' ? 'subtitle' : 'text';
   if (selected() && !visible(selected(), state.frame)) seekFrame(selected().startFrame, true);
+  if (structureChanged) { seekFrame(state.frame); fitStage(); }
+  renderKey = '';
   render();
 }
 
@@ -466,17 +506,16 @@ async function requestFile(file) {
   if (state.busy || !file) return;
   if (!/\.mp4$/i.test(file.name)) return toast('首版仅支持 MP4，请选择 .mp4 视频文件。', true);
   if (!file.size || file.size > 1024 ** 3) return toast('请选择非空且不超过 1 GB 的 MP4 文件。', true);
-  if (state.captions.length || isTrimmed() || state.speeds.length) {
+  if (state.captions.length || isTrimmed() || state.speeds.length || workspace.dirty()) {
     pendingFile = file; $('replace-dialog').showModal(); return;
   }
   await openFile(file);
 }
 
-async function openFile(file) {
-  pause(); processing('正在打开视频', '正在读取真实帧时间、画面和缩略图…');
+async function prepareVideo(file) {
   let candidateURL;
+  if (!file.size || file.size > 1024 ** 3 || !/\.mp4$/i.test(file.name)) throw new Error('请选择非空且不超过 1 GB 的 MP4 文件。');
   try {
-    await ensureReady();
     const response = await fetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
     let meta, preview = file;
     if (response.headers.get('Content-Type')?.includes('application/x-subtitle-stream')) {
@@ -499,8 +538,20 @@ async function openFile(file) {
       test.onerror = () => { clearTimeout(timer); reject(new Error('当前浏览器无法解码此 MP4，请使用 H.264 编码的视频。')); };
       test.src = candidateURL;
     });
-    if (state.url) URL.revokeObjectURL(state.url);
-    state.file = file; state.url = candidateURL; state.meta = meta;
+    return {meta, url: candidateURL};
+  } catch (error) {
+    if (candidateURL) URL.revokeObjectURL(candidateURL);
+    throw error;
+  }
+}
+
+async function openFile(file) {
+  pause(); processing('正在打开视频', '正在读取真实帧时间、画面和缩略图…');
+  try {
+    await ensureReady();
+    const {meta, url: candidateURL} = await prepareVideo(file);
+    workspace.reset(file, candidateURL, meta);
+    state.file = file; state.meta = meta;
     meta.minFrameDuration = Infinity;
     for (let i = 1; i < meta.frames.length; i++) meta.minFrameDuration = Math.min(meta.minFrameDuration, meta.frames[i] - meta.frames[i - 1]);
     state.captions = []; state.selected = null; state.frame = 0; state.clipboard = null; state.zoom = 0; state.fitTimeline = false;
@@ -524,7 +575,6 @@ async function openFile(file) {
     }, { once: true });
     toast('视频已就绪，定位画面后即可添加文本。');
   } catch (error) {
-    if (candidateURL) URL.revokeObjectURL(candidateURL);
     closeProcessing(); toast(error.message, true);
   }
 }
@@ -566,7 +616,7 @@ function renderSpeed() {
     button.addEventListener('pointerdown', e => e.stopPropagation());
     button.addEventListener('click', () => {
       pause(); state.speedSelecting = true; state.speedRange = { startFrame: segment.startFrame, endFrame: segment.endFrame };
-      $('speed-rate').value = segment.rate; seekFrame(segment.startFrame, true); renderSpeed();
+      $('speed-rate').value = segment.rate; seekFrame(segment.startFrame, true); renderTimeline();
     });
     container.append(button);
   }
@@ -596,7 +646,7 @@ function renderTimeline() {
   renderTrim();
   const { rows, count } = arrangeTracks(state.captions);
   const windowKey = Math.floor(scroll.scrollLeft / 100);
-  const key = `${width}:${state.speeds.map(s => `${s.startFrame},${s.endFrame},${s.rate}`).join('|')}:${windowKey}:${state.trim.startFrame}:${state.trim.endFrame}:${state.captions.map(c => `${c.id}:${c.startFrame}:${c.endFrame}:${c.text}`).join('|')}:${state.selected}`;
+  const key = `${state.sequence}:${state.panel}:${state.clipId}:${state.pictureId}:${state.speedSelecting}:${JSON.stringify(state.pictures)}:${width}:${pixelsPerSecond}:${state.speeds.map(s => `${s.startFrame},${s.endFrame},${s.rate}`).join('|')}:${windowKey}:${state.trim.startFrame}:${state.trim.endFrame}:${state.captions.map(c => `${c.id}:${c.startFrame}:${c.endFrame}:${c.text}`).join('|')}:${state.selected}`;
   if (key === renderKey) { updateTime(); return; }
   renderKey = key;
   $('timeline-content').style.width = `${width}px`;
@@ -612,21 +662,16 @@ function renderTimeline() {
     } else tick.classList.add('minor');
     ruler.append(tick);
   }
-  const track = $('video-thumbnails'); track.replaceChildren(); $('video-track').style.width = `${meta.duration * pixelsPerSecond}px`;
-  const th = 49, tw = meta.thumbnailWidth / meta.thumbnailHeight * th;
-  const slots = Math.max(1, Math.ceil(meta.duration * pixelsPerSecond / tw));
-  // Render only the visible thumbnail/ruler window, even at frame-level zoom.
-  for (let i = Math.floor(left / tw); i < Math.min(slots, Math.ceil(right / tw)); i++) {
-    const sourceFrame = nearestFrame(meta.frames, i * tw / pixelsPerSecond);
-    const sourceTime = state.meta.frames[sourceFrame];
-    const index = Math.min(meta.thumbnailCount - 1, Math.floor(sourceTime / state.meta.duration * meta.thumbnailCount));
-    const thumb = document.createElement('div'); thumb.className = 'thumbnail';
-    thumb.style.position = 'absolute'; thumb.style.left = `${i * tw}px`;
-    thumb.style.width = `${tw}px`; thumb.style.backgroundImage = `url(data:image/png;base64,${meta.thumbnail})`;
-    thumb.style.backgroundSize = `${tw * meta.thumbnailCount}px ${th}px`;
-    thumb.style.backgroundPosition = `${-index * tw}px center`;
-    track.append(thumb);
+  $('video-track').style.width = `${meta.duration * pixelsPerSecond}px`;
+  const guides = $('cut-guides'); guides.replaceChildren();
+  for (const row of workspace.clipRows().slice(1)) {
+    const x = meta.frames[row.first] * pixelsPerSecond;
+    if (x < left || x > right) continue;
+    const line = document.createElement('i');
+    line.className = 'cut-guide'; line.style.left = x + 'px';
+    guides.append(line);
   }
+  workspace.drawTracks(pixelsPerSecond, left, right);
   const tracks = $('caption-tracks'); tracks.replaceChildren(); tracks.style.height = `${count * 40 + 13}px`;
   if (!state.captions.length) { const hint = document.createElement('span'); hint.className = 'empty-track-label'; hint.textContent = '点击「新建文本」，在当前帧添加字幕'; tracks.append(hint); }
   for (const c of state.captions) {
@@ -658,24 +703,84 @@ function pointerDrag(startEvent, move, finish) {
   document.addEventListener('pointerup', onUp); document.addEventListener('pointercancel', onUp);
 }
 
+// Compare distances on the edited timeline in screen pixels, including VFR and speed changes.
+function snapTargets(excludeId, includePlayhead = false) {
+  const targets = workspace.clipRows().map((row, i) => ({ frame: row.first, label: `第 ${i + 1} 段起点` }));
+  targets.push({ frame: state.meta.frameCount, label: '主轨结束' });
+  if (includePlayhead) targets.push({ frame: state.frame, label: '播放头' });
+  for (const c of state.captions) {
+    if (c.id === excludeId) continue;
+    targets.push({ frame: c.startFrame, label: '文本开始' }, { frame: c.endFrame, label: '文本结束' });
+  }
+  if (isTrimmed()) targets.push({ frame: state.trim.startFrame, label: '裁剪开始' }, { frame: state.trim.endFrame, label: '裁剪结束' });
+  return targets;
+}
+
+function closestSnap(times, targets, event, accepts = () => true) {
+  if (!state.snapping || event.altKey) return null;
+  const frames = editFrames();
+  let best = null, distance = Infinity;
+  for (const target of targets) {
+    for (let i = 0; i < times.length; i++) {
+      const gap = Math.abs(frames[target.frame] - times[i]) * pixelsPerSecond;
+      if (gap <= 8 && gap < distance && accepts(target.frame, i)) {
+        best = { ...target, edgeIndex: i }; distance = gap;
+      }
+    }
+  }
+  return best;
+}
+
+function showSnap(target) {
+  const guide = $('snap-guide');
+  guide.hidden = !target;
+  if (!target) return;
+  const t = editFrames()[target.frame], x = t * pixelsPerSecond, scroll = $('timeline-scroll');
+  guide.style.left = x + 'px';
+  guide.firstElementChild.textContent = target.label + ' · ' + timeLabel(t);
+  guide.classList.toggle('label-left', x - scroll.scrollLeft > scroll.clientWidth / 2);
+}
+
 function startClipDrag(event, id) {
   if (state.busy || event.button !== 0) return;
   event.preventDefault(); event.stopPropagation();
-  const edge = event.target.dataset.edge;
+  const edge = event.target.dataset.edge, startX = event.clientX;
   $('timeline-content').focus({ preventScroll: true });
-  selectCaption(id, true);
-  const before = snapshot(), initial = structuredClone(selected()), startX = event.clientX;
+  selectCaption(id);
+  const before = snapshot(), initial = selected(), meta = timelineMeta(), frames = meta.frames;
+  const start = frames[initial.startFrame], end = frames[initial.endFrame], duration = end - start;
   const scroll = $('timeline-scroll'), originalScroll = scroll.scrollLeft;
-  pointerDrag(event, move => {
-    const rect = scroll.getBoundingClientRect();
-    if (move.clientX < rect.left + 25) scroll.scrollLeft -= 12;
-    else if (move.clientX > rect.right - 25) scroll.scrollLeft += 12;
-    const delta = (move.clientX - startX + scroll.scrollLeft - originalScroll) / pixelsPerSecond;
-    if (edge === 'left') patch(id, { startFrame: clamp(nearestFrame(editFrames(), editFrames()[initial.startFrame] + delta), 0, initial.endFrame - 1) });
-    else if (edge === 'right') patch(id, { endFrame: clamp(nearestFrame(editFrames(), editFrames()[initial.endFrame] + delta), initial.startFrame + 1, state.meta.frameCount) });
-    else patch(id, moveCaption(initial, timelineMeta(), nearestFrame(editFrames(), editFrames()[initial.startFrame] + delta)));
-    renderProperties(); renderTimeline(); paint();
-  }, canceled => { if (canceled) { state.captions = before.captions; state.selected = before.selected; } else record(before); render(); });
+  const targets = snapTargets(id, true);
+  let dragged = false;
+  timelineDrag(event, move => {
+    const dx = move.clientX - startX + scroll.scrollLeft - originalScroll;
+    if (!dragged && Math.abs(dx) < 3) return;
+    dragged = true;
+    const delta = dx / pixelsPerSecond;
+    let match, range;
+    if (edge) {
+      const left = edge === 'left', time = (left ? start : end) + delta;
+      const min = left ? 0 : initial.startFrame + 1, max = left ? initial.endFrame - 1 : meta.frameCount;
+      match = closestSnap([time], targets, move, f => f >= min && f <= max);
+      range = { [left ? 'startFrame' : 'endFrame']: match?.frame ?? clamp(nearestFrame(frames, time), min, max) };
+    } else {
+      match = closestSnap([start + delta, end + delta], targets, move, (f, i) =>
+        i === 0 ? f < meta.frameCount && frames[f] + duration <= meta.duration + 1e-7
+                : f > 0 && frames[f] - duration >= frames[0] - 1e-7);
+      if (match?.edgeIndex === 1) {
+        range = { startFrame: Math.min(match.frame - 1, nearestFrame(frames, frames[match.frame] - duration)), endFrame: match.frame };
+      } else {
+        range = moveCaption(initial, meta, match?.frame ?? nearestFrame(frames, start + delta));
+      }
+    }
+    patch(id, range); renderProperties(); renderTimeline(); paint(); showSnap(match);
+  }, canceled => {
+    showSnap(null);
+    if (canceled) { state.captions = before.captions; state.selected = before.selected; }
+    else if (dragged) record(before);
+    else if (!visible(initial, state.frame)) seekFrame(initial.startFrame, true);
+    render();
+  });
 }
 
 function timelineTime(event) {
@@ -729,8 +834,14 @@ $('timeline-content').addEventListener('pointerdown', event => {
   if (state.speedSelecting && event.target.closest('#video-track')) {
     startSpeedSelection(event, event.target.closest('[data-speed-edge]')?.dataset.speedEdge); return;
   }
-  seekFrame(nearestFrame(editFrames(), timelineTime(event)));
-  timelineDrag(event, move => seekFrame(nearestFrame(editFrames(), timelineTime(move))), () => {});
+  const targets = snapTargets();
+  const scrub = pointer => {
+    const t = timelineTime(pointer), match = closestSnap([t], targets, pointer);
+    seekFrame(match?.frame ?? nearestFrame(editFrames(), t));
+    showSnap(match);
+  };
+  scrub(event);
+  timelineDrag(event, scrub, () => showSnap(null));
 });
 
 function stagePoint(event) {
@@ -763,6 +874,7 @@ canvas.addEventListener('pointerdown', event => {
   event.preventDefault(); finishInline(); pause();
   canvas.focus({ preventScroll: true });
   const point = stagePoint(event), c = selected();
+  if (workspace.gesture(event, point)) return;
   const control = c && visible(c, state.frame) ? hitControl(c, point) : null;
   const hit = control ? c : hitCaption(point);
   if (!hit) { state.selected = null; render(); return; }
@@ -870,18 +982,23 @@ async function exportVideo() {
       $('progress-label').textContent = `准备文本 ${i + 1} / ${captions.length}`;
       await new Promise(resolve => requestAnimationFrame(resolve));
     }
-    const header = new TextEncoder().encode(JSON.stringify({ videoSize: state.file.size, trim: state.trim, speeds: state.speeds, overlays: overlays.map(({ blob, ...rest }) => rest) }));
-    const prefix = new ArrayBuffer(8); new DataView(prefix).setBigUint64(0, BigInt(header.length));
-    const body = new Blob([prefix, header, state.file, ...overlays.map(x => x.blob)]);
+    let body;
+    if (state.sequence) body = workspace.sequenceRequest(overlays);
+    else {
+      overlays.unshift(...await workspace.pictureLayers());
+      const header = new TextEncoder().encode(JSON.stringify({ videoSize: state.file.size, trim: state.trim, speeds: state.speeds, overlays: overlays.map(({ blob, ...rest }) => rest) }));
+      const prefix = new ArrayBuffer(8); new DataView(prefix).setBigUint64(0, BigInt(header.length));
+      body = new Blob([prefix, header, state.file, ...overlays.map(x => x.blob)]);
+    }
     $('processing-detail').textContent = '正在合成 MP4，字幕将直接写入画面…';
-    const response = await fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body });
+    const response = await fetch(state.sequence ? '/api/sequence' : '/api/export', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body });
     if (!response.ok) { const error = await response.json(); throw new Error(error.error || '导出失败。'); }
     const blob = await readExport(response, percent => {
       $('progress-fill').style.width = `${percent}%`; $('progress-label').textContent = `${percent}%`;
       if (percent === 100) $('processing-detail').textContent = '合成完成，正在接收视频…';
     });
     const url = URL.createObjectURL(blob), link = document.createElement('a');
-    link.href = url; link.download = state.file.name.replace(/\.mp4$/i, '') + '_字幕.mp4';
+    link.href = url; link.download = state.file.name.replace(/\.mp4$/i, '') + (state.sequence || state.pictures.length ? '_剪辑.mp4' : '_字幕.mp4');
     document.body.append(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     closeProcessing(); toast('视频已导出，字幕与原声已合成。');
@@ -895,11 +1012,11 @@ async function exportVideo() {
 
 for (const id of ['open', 'welcome-open']) $(id).addEventListener('click', () => $('file-input').click());
 $('aside-open').addEventListener('click', () => state.meta ? addCaption() : $('file-input').click());
-$('file-input').addEventListener('change', event => { requestFile(event.target.files[0]); event.target.value = ''; });
+$('file-input').addEventListener('change', event => { const files = [...event.target.files]; event.target.value = ''; if (files.length > 1) workspace.importVideos(files); else requestFile(files[0]); });
 $('replace-confirm').addEventListener('click', () => { $('replace-dialog').close(); const file = pendingFile; pendingFile = null; if (file) openFile(file); });
 $('replace-cancel').addEventListener('click', () => { pendingFile = null; $('replace-dialog').close(); });
 $('replace-dialog').addEventListener('cancel', () => pendingFile = null);
-for (const id of ['add', 'timeline-add']) $(id).addEventListener('click', addCaption);
+for (const id of ['add', 'timeline-add']) $(id).addEventListener('click', () => addCaption());
 $('subtitles').addEventListener('click', () => {
   flushProperties(); state.panel = 'subtitle';
   const cue = state.captions.find(c => c.kind === 'subtitle' && visible(c, state.frame)) || state.captions.find(c => c.kind === 'subtitle');
@@ -919,7 +1036,7 @@ $('speed-select').addEventListener('click', () => {
     state.speedRange = { startFrame, endFrame: clamp(nearestFrame(editFrames(), editFrames()[startFrame] + 3), startFrame + 1, state.trim.endFrame) };
     $('speed-rate').value = speedAt(state.speeds, startFrame);
   }
-  renderSpeed();
+  renderTimeline();
 });
 for (const [id, key] of [['speed-start', 'startFrame'], ['speed-end', 'endFrame']]) $(id).addEventListener('change', () => {
   const time = parseTime($(id).value), frame = nearestFrame(editFrames(), time);
@@ -944,6 +1061,49 @@ $('duplicate').addEventListener('click', () => { if (selected()) { state.clipboa
 $('undo').addEventListener('click', () => restore('undo'));
 $('redo').addEventListener('click', () => restore('redo'));
 $('play').addEventListener('click', togglePlayback);
+function jumpCut(direction) {
+  const bounds = [...workspace.clipRows().map(row => row.first), state.meta.frameCount];
+  const next = direction > 0 ? bounds.find(f => f > state.frame) : bounds.reverse().find(f => f < state.frame);
+  if (next !== undefined) seekFrame(next, true);
+}
+function toggleSnap() {
+  state.snapping = !state.snapping;
+  $('snap-toggle').setAttribute('aria-pressed', String(state.snapping));
+  if (!state.snapping) showSnap(null);
+}
+$('prev-cut').addEventListener('click', () => jumpCut(-1));
+$('next-cut').addEventListener('click', () => jumpCut(1));
+$('snap-toggle').addEventListener('click', toggleSnap);
+$('clip-add-text').addEventListener('click', () => {
+  const row = workspace.clipRows().find(r => r.clip.id === state.clipId);
+  if (!row || state.busy) return;
+  seekFrame(Math.max(row.first, state.trim.startFrame), true);
+  addCaption(Math.min(row.last, state.trim.endFrame));
+});
+const timeInput = $('playhead-time-input');
+$('edit-playhead').addEventListener('click', () => {
+  pause();
+  timeInput.value = timeLabel(editFrames()[state.frame]);
+  $('edit-playhead').hidden = true; timeInput.hidden = false;
+  timeInput.focus(); timeInput.select();
+});
+function finishTimeInput(commit) {
+  if (timeInput.hidden) return;
+  const time = parseTime(timeInput.value);
+  timeInput.hidden = true; $('edit-playhead').hidden = false;
+  if (!commit || !state.meta || state.busy) return;
+  if (!Number.isFinite(time) || time < 0 || time > timelineMeta().duration + .0005) {
+    toast('请输入序列内的时间，例如 00:02.500 或 2.5。', true); return;
+  }
+  seekFrame(nearestFrame(editFrames(), time), true);
+}
+timeInput.addEventListener('blur', () => finishTimeInput(true));
+timeInput.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' && event.key !== 'Escape') return;
+  event.preventDefault(); event.stopPropagation();
+  finishTimeInput(event.key === 'Enter');
+  $('timeline-content').focus({ preventScroll: true });
+});
 $('prev-frame').addEventListener('click', () => seekFrame(state.frame - 1, true));
 $('next-frame').addEventListener('click', () => seekFrame(state.frame + 1, true));
 $('mute').addEventListener('click', () => { video.muted = !video.muted; $('mute').innerHTML = icon(video.muted ? 'muted' : 'volume'); $('mute').setAttribute('aria-label', video.muted ? '开启声音' : '静音'); });
@@ -976,8 +1136,18 @@ document.addEventListener('keydown', event => {
   if (modifier && key === 'z') { event.preventDefault(); restore(event.shiftKey ? 'redo' : 'undo'); return; }
   if (modifier && key === 'c' && selected()) { event.preventDefault(); state.clipboard = structuredClone(selected()); toast('字幕片段已复制，移动播放指针后粘贴。'); return; }
   if (modifier && key === 'v' && state.clipboard) { event.preventDefault(); pasteCaption(); return; }
+  if (state.panel === 'media' && state.meta && (event.key === 'Delete' || event.key === 'Backspace')) {
+    event.preventDefault(); workspace.remove(); return;
+  }
+  if (state.panel === 'media' && modifier && key === 'b' && state.meta) { event.preventDefault(); workspace.split(); return; }
   if (event.key === 'Delete' && selected()) { event.preventDefault(); deleteCaption(); return; }
   if (!state.meta) return;
+  if (!modifier && !event.altKey && !event.shiftKey) {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault(); jumpCut(event.key === 'ArrowUp' ? -1 : 1); return;
+    }
+    if (key === 's') { event.preventDefault(); if (!event.repeat) toggleSnap(); return; }
+  }
   if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }
   if (event.key === 'ArrowLeft') { event.preventDefault(); seekFrame(state.frame - 1, true); }
   if (event.key === 'ArrowRight') { event.preventDefault(); seekFrame(state.frame + 1, true); }
@@ -987,10 +1157,21 @@ let dragDepth = 0;
 document.addEventListener('dragenter', event => { if (event.dataTransfer.types.includes('Files') && !state.busy) { event.preventDefault(); dragDepth++; $('drop-overlay').hidden = false; } });
 document.addEventListener('dragover', event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = state.busy ? 'none' : 'copy'; } });
 document.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('drop-overlay').hidden = true; });
-document.addEventListener('drop', event => { event.preventDefault(); dragDepth = 0; $('drop-overlay').hidden = true; if (!state.busy) requestFile(event.dataTransfer.files[0]); });
+document.addEventListener('drop', event => { event.preventDefault(); dragDepth = 0; $('drop-overlay').hidden = true; if (!state.busy) {
+  const files = [...event.dataTransfer.files];
+  if (!files.length) return;
+  const videos = files.filter(f => /\.mp4$/i.test(f.name));
+  if (files.length === 1 && videos.length) requestFile(videos[0]);
+  else (async () => {
+    if (videos.length) await workspace.importVideos(videos);
+    const images = files.filter(f => !videos.includes(f));
+    if (images.length) await workspace.importImages(images);
+  })();
+} });
 new ResizeObserver(() => { fitStage(); renderTimeline(); }).observe($('preview-area'));
 new ResizeObserver(() => renderTimeline()).observe($('timeline-scroll'));
-window.addEventListener('beforeunload', event => { if (state.captions.length || state.busy || isTrimmed() || state.speeds.length) { event.preventDefault(); event.returnValue = ''; } });
+window.addEventListener('beforeunload', event => { if (state.captions.length || state.busy || isTrimmed() || state.speeds.length || workspace.dirty()) { event.preventDefault(); event.returnValue = ''; } });
 
+workspace.bind();
 loadFonts().then(() => { state.fontsReady = true; paint(); }).catch(() => {});
 updateButtons();

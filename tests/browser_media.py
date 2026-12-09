@@ -23,6 +23,15 @@ def raw_frame(fd, frame):
 def main():
     action = sys.argv[1]
     with ExitStack() as stack:
+        if action in ('landscape', 'portrait'):
+            fd = stack.enter_context(media.memory_file('clip'))
+            wide = action == 'landscape'
+            color = 'color=blue:s=320x180:r=25:d=10' if wide else 'color=red:s=180x320:r=30:d=8'
+            audio = ['-f','lavfi','-i','sine=frequency=440:duration=10','-c:a','aac'] if wide else []
+            media.run([media.binary('ffmpeg'), '-v','error','-y','-f','lavfi','-i',color,*audio,
+                       '-c:v','libx264','-bf','0','-f','mp4',media.fd_path(fd)], [fd])
+            sys.stdout.buffer.write(os.pread(fd, os.fstat(fd).st_size, 0))
+            return
         if action == 'speech':
             import urllib.request
             with urllib.request.urlopen('https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/samples/jfk.wav',timeout=30) as response:

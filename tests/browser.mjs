@@ -47,8 +47,8 @@ function sameMarker(actual, expected) {
   assert.ok(actual.every((channel,index)=>Math.abs(channel-expected[index]) <= 2), `${actual} != ${expected}`);
 }
 async function scrubWhileHeld(page, meta, targets, expectedMarker) {
-  const head = await page.locator('#playhead').boundingBox();
-  const track = await page.locator('#video-track').boundingBox();
+  const head = await page.locator('#playhead > span').boundingBox();
+  const scrubY = head.y + head.height / 2;
   const content = await page.locator('#timeline-content').boundingBox();
   const scale = await page.locator('#video-track').evaluate((element,duration)=>parseFloat(element.style.width)/duration,meta.duration);
   await page.evaluate(() => {
@@ -60,10 +60,10 @@ async function scrubWhileHeld(page, meta, targets, expectedMarker) {
     };
     video.requestVideoFrameCallback(sample);
   });
-  await page.mouse.move(head.x+head.width/2,track.y+track.height/2);
+  await page.mouse.move(head.x+head.width/2,scrubY);
   await page.mouse.down();
   try {
-    for (const frame of targets) await page.mouse.move(content.x+meta.frames[frame]*scale,track.y+track.height/2,{steps:25});
+    for (const frame of targets) await page.mouse.move(content.x+meta.frames[frame]*scale,scrubY,{steps:25});
     const time = meta.frames[targets.at(-1)];
     await page.waitForFunction(time=>!document.getElementById('video').seeking&&Math.abs(document.getElementById('video').currentTime-time)<.003,time);
     await seekSettled(page);

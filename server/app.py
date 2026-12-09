@@ -8,7 +8,7 @@ from pathlib import Path
 import struct
 import threading
 from urllib.parse import unquote, urlsplit
-from . import media, recognition
+from . import media, recognition, sequence
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKERS = threading.BoundedSemaphore(2)
@@ -71,7 +71,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
-        if self.path not in ('/api/analyze', '/api/export', '/api/transcribe'):
+        if self.path not in ('/api/analyze', '/api/export', '/api/transcribe', '/api/sequence'):
             self.send_error(404)
             return
         length = self.headers.get('Content-Length', '')
@@ -115,6 +115,14 @@ class Handler(SimpleHTTPRequestHandler):
                 if not 0 < header_size <= 1024 * 1024:
                     raise media.MediaError('导出参数过大。')
                 header = json.loads(self.rfile.read(header_size))
+                if self.path == '/api/sequence':
+                    assets = sequence.read_assets(stack, self.rfile, header, int(length) - 8 - header_size)
+                    output_fd = stack.enter_context(media.memory_file('sequence'))
+                    event = self.start_stream()
+                    streaming = True
+                    sequence.encode(stack, header, assets, output_fd, lambda p: event({'type': 'progress', 'percent': p}))
+                    self.stream_file(output_fd, event)
+                    return
                 video_size = header.get('videoSize')
                 if self.path == '/api/transcribe':
                     if not isinstance(video_size, int) or isinstance(video_size, bool) or not 0 < video_size <= media.MAX_VIDEO or int(length) != 8 + header_size + video_size:
