@@ -8,6 +8,7 @@ import subprocess
 import threading
 from collections import deque
 from contextlib import contextmanager
+from . import effects as spatial
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_VIDEO = 1024 * 1024 * 1024
@@ -122,6 +123,7 @@ def probe(fd):
 
 def analyze(fd):
     meta = probe(fd)
+    meta['hasAudio'] = has_audio(fd)
     count = min(12, meta['frameCount'])
     indexes = sorted(set(round(i * (meta['frameCount'] - 1) / max(1, count - 1)) for i in range(count)))
     select = '+'.join(f'eq(n\\,{i})' for i in indexes)
@@ -188,6 +190,40 @@ def has_audio(fd):
                                '-show_entries', 'stream=index', '-of', 'json', fd_path(fd)], [fd])).get('streams'))
 
 
+def validate_clip_audio(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or type(value.get('muted', False)) is not bool:
+        raise MediaError('片段原声设置无效。')
+    mix = {}
+    for key in ('volume', 'fadeIn', 'fadeOut', 'inOffset', 'outOffset'):
+        default = 100 if key == 'volume' else 0
+        number = value.get(key, default)
+        if type(number) not in (float, int) or not 0 <= number <= (100 if key == 'volume' else 1e12):
+            raise MediaError('音量或淡变时长超出范围。')
+        if number != default:
+            mix[key] = number
+    if value.get('muted'):
+        mix['muted'] = True
+    return mix
+
+
+def clip_audio_filter(mix, duration):
+    if not mix:
+        return ''
+    gain = 0 if mix.get('muted') else mix.get('volume', 100) / 100
+    ramps = []
+    if gain and mix.get('fadeIn'):
+        ramps.append(f"(n/s+{mix.get('inOffset', 0)})/{mix['fadeIn']}")
+    if gain and mix.get('fadeOut'):
+        ramps.append(f"({duration + mix.get('outOffset', 0):.12f}-n/s)/{mix['fadeOut']}")
+    if not ramps:
+        return f'volume={gain}' if gain != 1 else ''
+    envelope = ramps[0] if len(ramps) == 1 else f"min({','.join(ramps)})"
+    # Evaluate per sample after tempo changes and retain every channel of the input.
+    return f"aeval=exprs='val(ch)*{gain}*clip({envelope},0,1)':c=same"
+
+
 def speed_parts(meta, bounds, speeds):
     start, end = bounds['startFrame'], bounds['endFrame']
     cuts = sorted({start, end, *(max(start, min(end, s[key])) for s in speeds for key in ('startFrame', 'endFrame'))})
@@ -195,7 +231,12 @@ def speed_parts(meta, bounds, speeds):
             for a, b in zip(cuts, cuts[1:])]
 
 
-def speed_export_command(video_fd, image_fds, output_fd, overlays, meta, trim, speeds):
+def audio_encoder(intermediate):
+    # Keep the edited original lossless until the soundtrack has been mixed.
+    return ['-c:a', 'alac'] if intermediate else ['-c:a', 'aac', '-b:a', '192k']
+
+
+def speed_export_command(video_fd, image_fds, output_fd, overlays, meta, trim, speeds, effects=(), mix=None, intermediate=False):
     bounds = validate_trim(trim, meta)
     first, last = bounds['startFrame'], bounds['endFrame']
     trimmed = first != 0 or last != meta['frameCount']
@@ -209,11 +250,12 @@ def speed_export_command(video_fd, image_fds, output_fd, overlays, meta, trim, s
     # Draw by source frame number before changing PTS, so captions crossing a
     # speed boundary follow the same picture in the preview and the export.
     graph = [f'[0:v:0]trim=start_frame={first}:end_frame={last},settb=AVTB[base]']
-    previous = 'base'
+    previous = spatial.zoom_filter(graph, 'base', effects, first, last)
     for index, item in enumerate(overlays):
         out = f'v{index}'
         graph.append(f"[{previous}][{index + 1}:v]overlay=x={item['x']}:y={item['y']}:format=rgb:eof_action=repeat:enable='gte(n,{item['startFrame'] - first})*lt(n,{item['endFrame'] - first})'[{out}]")
         previous = out
+    previous = spatial.mask_filter(graph, previous, effects, first, last)
     expression = f'(T-{offset:.12f})'
     for a, b, rate in parts:
         if rate != 1:
@@ -237,10 +279,12 @@ def speed_export_command(video_fd, image_fds, output_fd, overlays, meta, trim, s
                 filters.append(f'atempo={rest}')
             tempo = ',' + ','.join(filters) if filters else ''
             graph.append(f'[a{i}]atrim=start={start:.12f}:end={end:.12f},asetpts=PTS-STARTPTS{tempo},apad,atrim=duration={(end-start)/rate:.12f},asetpts=N/SR/TB[as{i}]')
-        graph.append(''.join(f'[as{i}]' for i in range(audio_count)) + f'concat=n={audio_count}:v=0:a=1[audio]')
+        mix_filter = clip_audio_filter(mix, sum((end-start)/rate for start, end, rate in audio_parts))
+        chain = f'concat=n={audio_count}:v=0:a=1' + (',' + mix_filter if mix_filter else '')
+        graph.append(''.join(f'[as{i}]' for i in range(audio_count)) + chain + '[audio]')
     command += ['-filter_complex_threads', '1', '-filter_complex', ';'.join(graph), '-map', '[video]']
     if audio:
-        command += ['-map', '[audio]', '-c:a', 'aac', '-b:a', '192k']
+        command += ['-map', '[audio]', *audio_encoder(intermediate)]
     tail = (frames[last] - frames[last - 1]) / parts[-1][2]
     # With the explicit microsecond encoder time base, FFmpeg 7's MP4 edit
     # list subtracts a delayed first picture from the final sample duration.
@@ -256,10 +300,11 @@ def speed_export_command(video_fd, image_fds, output_fd, overlays, meta, trim, s
     return command
 
 
-def export_command(video_fd, image_fds, output_fd, overlays, meta, trim=None, speeds=None):
+def export_command(video_fd, image_fds, output_fd, overlays, meta, trim=None, speeds=None, effects=(), audio=None, intermediate=False):
+    mix = validate_clip_audio(audio)
     speeds = validate_speeds(speeds, meta)
     if speeds:
-        return speed_export_command(video_fd, image_fds, output_fd, overlays, meta, trim, speeds)
+        return speed_export_command(video_fd, image_fds, output_fd, overlays, meta, trim, speeds, effects, mix, intermediate)
     # Calls without a trim keep the existing preview/export path unchanged.
     bounds = validate_trim(trim, meta) if trim is not None else None
     trimmed = bounds is not None and (bounds['startFrame'] != 0 or bounds['endFrame'] != meta['frameCount'])
@@ -273,12 +318,15 @@ def export_command(video_fd, image_fds, output_fd, overlays, meta, trim=None, sp
     if trimmed:
         graph.append(f"[0:v:0]trim=start_frame={first_frame}:end_frame={bounds['endFrame']},setpts=PTS-STARTPTS[cut]")
         previous = 'cut'
+    last_frame = bounds['endFrame'] if trimmed else meta.get('frameCount', 0)
+    previous = spatial.zoom_filter(graph, previous, effects, first_frame, last_frame)
     for index, item in enumerate(overlays):
         # n in generic timeline enable is zero-based. Half-open frame intervals
         # avoid floating-point drift at adjacent/VFR caption boundaries.
         out = f'v{index}'
         graph.append(f"[{previous}][{index + 1}:v]overlay=x={item['x']}:y={item['y']}:format=rgb:eof_action=repeat:enable='gte(n,{item['startFrame'] - first_frame})*lt(n,{item['endFrame'] - first_frame})'[{out}]")
         previous = out
+    previous = spatial.mask_filter(graph, previous, effects, first_frame, last_frame)
     if graph:
         command += ['-filter_complex_threads', '1', '-filter_complex', ';'.join(graph), '-map', f'[{previous}]']
     else:
@@ -294,12 +342,18 @@ def export_command(video_fd, image_fds, output_fd, overlays, meta, trim=None, sp
                 # video starts. Preserve the probed microsecond timestamps.
                 '-metadata:s:v:0', 'rotate=0', '-movflags', '+faststart', '-movie_timescale', '1000000',
                 '-progress', 'pipe:1', '-nostats', '-f', 'mp4', fd_path(output_fd)]
-    if trimmed:
+    if mix:
+        start = meta['frames'][first_frame] if trimmed else 0
+        end = meta['frames'][last_frame]
+        filters = ['aresample=async=1:first_pts=0', f'atrim=start={start:.12f}:end={end:.12f}',
+                   'asetpts=PTS-STARTPTS', clip_audio_filter(mix, end-start)]
+        command[-1:-1] = ['-af', ','.join(f for f in filters if f), *audio_encoder(intermediate)]
+    elif trimmed:
         start, end = meta['frames'][bounds['startFrame']], meta['frames'][bounds['endFrame']]
         # Decode and cut audio at the same source times as the selected frames.
         # Packet copying cannot cut AAC accurately between packet boundaries.
         command[-1:-1] = ['-af', f'atrim=start={start:.12f}:end={end:.12f},asetpts=PTS-{start:.12f}/TB',
-                          '-c:a', 'aac', '-b:a', '192k']
+                          *audio_encoder(intermediate)]
     else:
         command[-1:-1] = ['-c:a', 'copy']
     if meta.get('lastFrameDuration'):
@@ -310,9 +364,9 @@ def export_command(video_fd, image_fds, output_fd, overlays, meta, trim=None, sp
     return command
 
 
-def encode(video_fd, image_fds, output_fd, overlays, meta, progress, trim=None, speeds=None):
+def encode(video_fd, image_fds, output_fd, overlays, meta, progress, trim=None, speeds=None, effects=(), audio=None, intermediate=False):
     fds = [video_fd, *image_fds, output_fd]
-    command = export_command(video_fd, image_fds, output_fd, overlays, meta, trim, speeds)
+    command = export_command(video_fd, image_fds, output_fd, overlays, meta, trim, speeds, effects, audio, intermediate)
     duration = meta['duration'] if trim is None else meta['frames'][trim['endFrame']] - meta['frames'][trim['startFrame']]
     if speeds:
         bounds = validate_trim(trim, meta)

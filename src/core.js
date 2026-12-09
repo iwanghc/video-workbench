@@ -198,3 +198,23 @@ export class History {
     return this.future.pop();
   }
 }
+
+export function subtitleFile(captions, frames, trim, format) {
+  const cues = captions.filter(c => c.kind === 'subtitle' && c.text.trim())
+    .map(c => clipCaptionRange(c, trim)).filter(Boolean)
+    .sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
+  if (!cues.length) throw new Error('保留区间内没有可导出的字幕。');
+  const clock = ms => {
+    const pad = n => String(n).padStart(2, '0');
+    return pad(Math.floor(ms / 3600000)) + ':' + pad(Math.floor(ms / 60000) % 60) + ':' +
+      pad(Math.floor(ms / 1000) % 60) + (format === 'vtt' ? '.' : ',') + String(ms % 1000).padStart(3, '0');
+  };
+  const ms = frame => Math.round((frames[frame] - frames[trim.startFrame]) * 1000);
+  const blocks = cues.map((c, index) => {
+    const text = c.text.trim().replace(/\r\n?/g, '\n').replace(/\n[ \t]*\n+/g, '\n')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return (format === 'srt' ? (index + 1) + '\n' : '') + clock(ms(c.startFrame)) + ' --> ' +
+      clock(Math.max(ms(c.startFrame) + 1, ms(c.endFrame))) + '\n' + text;
+  });
+  return (format === 'vtt' ? 'WEBVTT\n\n' : '') + blocks.join('\n\n') + '\n';
+}

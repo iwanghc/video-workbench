@@ -133,3 +133,17 @@ test('SRT and VTT imports validate complete cue files and preserve Chinese multi
   assert.deepEqual(parseSubtitles('WEBVTT\n\nNOTE comment\nignored\n\ncue-one\n00:01.000 --> 00:02.500 align:center\n<b>字幕</b> &amp; Text'),[{start:1,end:2.5,text:'字幕 & Text'}]);
   for(const text of ['坏文件','1\n00:00:03,000 --> 00:00:01,000\n文本','1\n00:61:00,000 --> 00:62:00,000\n文本','WEBVTT']) assert.throws(()=>parseSubtitles(text));
 });
+
+test('sidecar captions use trimmed edited time, preserve text and exclude titles', async () => {
+  const { subtitleFile, parseSubtitles } = await import('../src/core.js');
+  const frames = [0, .1, .13, .5, .8, 1.3];
+  const trim = { startFrame: 1, endFrame: 4 };
+  const cues = [{ kind: 'subtitle', startFrame: 3, endFrame: 5, text: '第三行' },
+    { kind: 'subtitle', startFrame: 0, endFrame: 2, text: '<演示> &\n说明' },
+    { startFrame: 1, endFrame: 4, text: '普通标题' }];
+  for (const ext of ['srt','vtt']) {
+    assert.deepEqual(parseSubtitles(subtitleFile(cues, frames, trim, ext)), [
+      { start: 0, end: .03, text: '<演示> &\n说明' }, { start: .4, end: .7, text: '第三行' }
+    ]);
+  }
+});

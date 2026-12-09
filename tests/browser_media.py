@@ -23,20 +23,29 @@ def raw_frame(fd, frame):
 def main():
     action = sys.argv[1]
     with ExitStack() as stack:
-        if action in ('landscape', 'portrait'):
+        if action in ('landscape', 'portrait', 'clip-audio'):
             fd = stack.enter_context(media.memory_file('clip'))
-            wide = action == 'landscape'
-            color = 'color=blue:s=320x180:r=25:d=10' if wide else 'color=red:s=180x320:r=30:d=8'
-            audio = ['-f','lavfi','-i','sine=frequency=440:duration=10','-c:a','aac'] if wide else []
+            wide = action != 'portrait'
+            seconds = 4 if action == 'clip-audio' else 10
+            color = f'color=blue:s=320x180:r=25:d={seconds}' if wide else 'color=red:s=180x320:r=30:d=8'
+            audio = ['-f','lavfi','-i',f'sine=frequency=440:duration={seconds}','-c:a','aac'] if wide else []
             media.run([media.binary('ffmpeg'), '-v','error','-y','-f','lavfi','-i',color,*audio,
                        '-c:v','libx264','-bf','0','-f','mp4',media.fd_path(fd)], [fd])
             sys.stdout.buffer.write(os.pread(fd, os.fstat(fd).st_size, 0))
             return
-        if action == 'speech':
+        if action in ('speech', 'speech-duck'):
             import urllib.request
             with urllib.request.urlopen('https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/samples/jfk.wav',timeout=30) as response:
                 wav = read_media(stack,response.read(),'speech-fixture')
             output = stack.enter_context(media.memory_file('speech-video'))
+            if action == 'speech-duck':
+                filters = 'atrim=start=1:end=4,asetpts=PTS-STARTPTS,adelay=1000:all=1,apad'
+                media.run([media.binary('ffmpeg'), '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                           'color=s=160x90:r=25:d=6', '-i', media.fd_path(wav), '-af', filters,
+                           '-t', '6', '-c:v', 'libx264', '-bf', '0', '-c:a', 'aac', '-f', 'mp4',
+                           media.fd_path(output)], [wav,output])
+                sys.stdout.buffer.write(os.pread(output, os.fstat(output).st_size, 0))
+                return
             media.run([media.binary('ffmpeg'),'-v','error','-y','-f','lavfi','-i','color=c=black:s=640x360:r=25:d=11',
                        '-i',media.fd_path(wav),'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest','-f','mp4',media.fd_path(output)],[wav,output])
             os.lseek(output,0,os.SEEK_SET);sys.stdout.buffer.write(os.read(output,os.fstat(output).st_size));return
